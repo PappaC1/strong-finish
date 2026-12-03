@@ -63,7 +63,6 @@ def parse_formgrids_v9(raw_text: str) -> pd.DataFrame:
             ]
         ):
             return False
-        # Must contain at least 2 letters and not be a jockey/date line
         if not re.search(r"[A-Z]{2,}", name):
             return False
         return True
@@ -72,13 +71,11 @@ def parse_formgrids_v9(raw_text: str) -> pd.DataFrame:
     for i, line in enumerate(lines):
         upper_line = line.upper()
 
-        # Detect Race Header (e.g., "Race 1", "Race 2", "Card A Race 1")
         race_hdr = re.search(r"\bRACE\s*(\d{1,2})\b", upper_line)
         if race_hdr and len(line) < 60:
             current_race = int(race_hdr.group(1))
             continue
 
-        # Pattern 1: Formgrids mobile row ("form1.60  7  LUCA DA WHEELS  28 Bet note" or "1  HORSE NAME  First timer")
         m1 = re.search(
             r"(?:form\d+\.\d+\s+|^\s*)(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,26}?)(?:\s+\d{1,3}\s+Bet note|\s+First timer|\s+\(\d+\)|\s+\d{2}\s*\(\d+\)|\s+[2-9]\s+[fcgmr]\b|\s+[A-Z][a-z]+|\s*$)",
             line,
@@ -100,8 +97,6 @@ def parse_formgrids_v9(raw_text: str) -> pd.DataFrame:
                     }
                 continue
 
-        # Pattern 2: Split-line mobile paste where saddlecloth number is on one line ("1")
-        # and the ALL-CAPS HORSE NAME is on the very next line ("SECRET ERUPTION")
         if re.match(r"^(\d{1,2})$", line) and i + 1 < len(lines):
             h_no = int(line)
             next_line = lines[i + 1].strip()
@@ -150,7 +145,6 @@ def parse_formgrids_v9(raw_text: str) -> pd.DataFrame:
                         current_key = (r_no, h_no)
                         break
 
-        # Extract LBH from Racecard/Result row
         race_lbh = re.search(
             r"\b(\d{1,2})\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(?:[A-Z][a-z]+.*?\s+)?(-?\d{1,2}\.\d{2})\s+\d{2,3}\.\d{2}",
             line,
@@ -168,7 +162,6 @@ def parse_formgrids_v9(raw_text: str) -> pd.DataFrame:
                 current_key = key
             continue
 
-        # Extract Formline stats
         fl_row = re.match(
             r"^[·•\-\*]\s*([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-]{2,25}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b",
             upper_line,
@@ -193,7 +186,6 @@ def score_runners_v9(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
 
-    # First-timers with no margins get a neutral default of 4.0L
     df["Avg_LBH"] = df["Margins"].apply(
         lambda m: round(sum(m) / len(m), 2) if m else 4.0
     )
@@ -247,7 +239,9 @@ pasted_data = st.text_area(
 )
 
 if analyze_clicked:
-    if pasted_data.strip():
+    if not pasted_data.strip():
+        st.error("Paste your copied Formgrids text first.")
+    else:
         parsed_df = parse_formgrids_v9(pasted_data)
         if parsed_df.empty:
             st.warning(
@@ -291,4 +285,3 @@ if analyze_clicked:
                         use_container_width=True,
                         hide_index=True,
                     )
-    else:
