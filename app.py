@@ -24,7 +24,6 @@ def parse_card_b(lines: list) -> pd.DataFrame:
     last_horse_no = 0
     current_key = None
 
-    # Matches Card B runner header: "1 GREEN DIAMOND ... 55.0 1 T: Sean Tarry J: Craig Zackey"
     header_re = re.compile(
         r"^(?P<No>\d{1,2})\s+"
         r"(?P<Horse>[A-Z0-9\'\-\*\(\)\s]{2,32}?)\s+"
@@ -36,8 +35,6 @@ def parse_card_b(lines: list) -> pd.DataFrame:
         re.IGNORECASE,
     )
 
-    # Matches Card B past run row ending with LBH, Winner, Dist, Time, and optional Formline %
-    # Example: "04 Apr 2026, Sat Turffontein Turf Grade 1 A 111 A 55.5 9 4.0 9 6.2 6 3.20 BUFFALO STORM CODY 1000 57.07 7.14%"
     run_re = re.compile(
         r"^\d{2}\s+[A-Za-z]{3}\s+\d{4}.*?"
         r"\b(?P<Pos800>\d{1,2})\s+\d+(?:\.\d+)?\s+"
@@ -54,7 +51,6 @@ def parse_card_b(lines: list) -> pd.DataFrame:
     for line in lines:
         upper = line.upper().strip()
 
-        # Detect Race number from "Race: 1 2 3" or "Time: 14:00"
         m_race = re.match(r"^(?:RACE|R)\s*:?\s*(\d{1,2})\b", upper)
         if m_race and 1 <= int(m_race.group(1)) <= 12 and len(upper) <= 25:
             current_race = int(m_race.group(1))
@@ -117,9 +113,7 @@ def parse_card_b(lines: list) -> pd.DataFrame:
                 fin = int(m_run.group("Fin"))
                 fl_pct = float(m_run.group("Formline")) if m_run.group("Formline") else 0.0
 
-                # Card B lists oldest -> newest top-to-bottom; insert at 0 so index 0 is newest run
                 races[current_key]["Margins"].insert(0, lbh)
-                # Track how many horses passed from 800m/400m to the finish
                 gain = max(0, max(pos800, pos400) - fin)
                 races[current_key]["Pos_Gains"].insert(0, gain)
                 if fl_pct > 0:
@@ -133,7 +127,6 @@ def parse_card_b(lines: list) -> pd.DataFrame:
 def parse_formgrids_v14(raw_text: str) -> pd.DataFrame:
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
 
-    # Automatically switch to Card B parser if Card B headers ("T:" and "J:" or "800 LB-8") are detected
     if any("800 LB-8" in ln.upper() or (" T:" in ln.upper() and " J:" in ln.upper()) for ln in lines):
         df_b = parse_card_b(lines)
         if not df_b.empty:
@@ -234,7 +227,6 @@ def score_runners_v15(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
 
-    # Negative margins (-1.00 = won by 1L) are treated as 0.0 LBH for average penalty, with a win bonus
     df["Avg_LBH"] = df["Margins"].apply(
         lambda m: round(sum(max(0.0, x) for x in m[:4]) / len(m[:4]), 2) if m else 6.5
     )
@@ -247,7 +239,6 @@ def score_runners_v15(df: pd.DataFrame) -> pd.DataFrame:
             if len(margins) >= 2
             else 0.0
         )
-        # Extra Strong Finish boost when Card B 800m/400m -> Fin passing data is present
         gains = row.get("Pos_Gains", [])[:4]
         avg_pass_gain = (sum(gains) / len(gains)) if gains else 0.0
         win_bonus = sum(1.2 for x in row["Margins"][:4] if x < 0)
@@ -256,3 +247,28 @@ def score_runners_v15(df: pd.DataFrame) -> pd.DataFrame:
     def calc_formline_bonus(row):
         fl_pcts = row.get("Formline_Pcts", [])[:4]
         pct_bonus = (sum(fl_pcts) / len(fl_pcts)) * 0.12 if fl_pcts else 0.0
+        return round((row["Formline_Winners"] * 2.2) + (row["Formline_Placers"] * 1.3) + pct_bonus, 2)
+
+    df["Strong_Finish_Pts"] = df.apply(calc_strong_finish, axis=1)
+    df["Formline_Pts"] = df.apply(calc_formline_bonus, axis=1)
+    df["Avg_Pass_Gain"] = df["Pos_Gains"].apply(lambda g: round(sum(g[:4]) / len(g[:4]), 1) if g else 0.0)
+
+    df["Score"] = (
+        12.0
+        - (df["Avg_LBH"] * 1.10)
+        + df["Formline_Pts"]
+        + df["Strong_Finish_Pts"]
+    ).round(2)
+
+    return df.sort_values(
+        by=["Race", "Score", "Last_Run_LBH", "Avg_LBH", "No"],
+        ascending=[True, False, True, True, True],
+    )
+
+
+st.markdown("**Ready v15:** Supports **Card B** (with 800m/400m sectional gains & Formline %) as well as **All Cards / Card A**.")
+if "paste_box_v15" not in st.session_state:
+    st.session_state["paste_box_v15"] = ""
+
+col1, col2 = st.columns([1, 1])
+with col1:
