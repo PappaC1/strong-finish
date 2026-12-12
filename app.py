@@ -19,70 +19,80 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("**Formgrids Setup:**\n- Formlines: `% (descending)`\n- Period: `3 months`\n- Runs: `Immediate plus subsequent`\n- Places: `Wins & 2nds`")
 
+MONTHS = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"}
+
 def parse_formgrids_text(raw_text):
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     runners = []
     current_runner = None
 
-    # Matches Formgrids header: No | Horse | [C] | MR | Age | Sex | [Eq] | Weight | Draw
+    # Strict ALL-CAPS horse name header: No | HORSE NAME | ...
     runner_header_pattern = re.compile(
-        r"^(\d{1,2})\s+([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)\s+(?:[A-Z]\s+)?(\d{2,3})\s+\d{1,2}\s+[mfcg]\s+(?:[A-Z]{1,3}\s+)?(\d{2}\.\d|\d{2})\s+(\d{1,2})\b"
+        r"^(\d{1,2})\s+([A-Z][A-Z0-9'\-\s\.]{1,28}?)(?=\s+(?:[A-Z]\s+\d{2,3}\b|\d{2,3}\s+\d{1,2}\s+[mfcg]\b|\d{2}\.\d\b|\())"
     )
-    # Fallback header pattern if copied columns wrap slightly differently
-    fallback_header_pattern = re.compile(
-        r"^(\d{1,2})\s+([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)\s+.*?(\d{2}\.\d)\s+(\d{1,2})\b"
-    )
-
+    weight_draw_pattern = re.compile(r"\b(\d{2}\.\d)\s+(\d{1,2})\b")
+    mr_age_pattern = re.compile(r"\b(\d{2,3})\s+\d{1,2}\s+[mfcg]\b")
     pct_pattern = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
     dist_pattern = re.compile(r"\b(800|1000|1100|1160|1200|1400|1450|1500|1600|1700|1800|1900|2000|2200|2400|2600|2800|3000|3200)\b")
-    # Matches Formgrids split & finish columns: 800pos 800lbh 400pos 400lbh Fin FinalLBH
     run_metrics_pattern = re.compile(
         r"\b(\d{1,2})\s+\d{1,2}\.\d\s+(\d{1,2})\s+\d{1,2}\.\d\s+(\d{1,2})\s+(-?\d{1,2}\.\d{2})\b"
     )
     lbh_only_pattern = re.compile(r"(?<!\d)(-?\d{1,2}\.\d{2})(?!\d)")
 
     for line in lines:
-        header_match = runner_header_pattern.match(line) or fallback_header_pattern.match(line)
+        # Never treat past-run date lines as runner headers
+        if re.match(r"^\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b", line, re.IGNORECASE):
+            header_match = None
+        else:
+            header_match = runner_header_pattern.match(line)
+
         if header_match:
-            if current_runner and not current_runner.get("Scratched", False):
-                runners.append(current_runner)
+            candidate_name = header_match.group(2).strip()
+            if candidate_name.upper() not in MONTHS:
+                if current_runner and not current_runner.get("Scratched", False):
+                    runners.append(current_runner)
 
-            is_scratched = bool(re.search(r"\bScratched\b", line, re.IGNORECASE))
-            if len(header_match.groups()) == 5:
                 no = int(header_match.group(1))
-                name = header_match.group(2).strip()
-                mr = int(header_match.group(3))
-                weight = float(header_match.group(4))
-                draw = int(header_match.group(5))
-            else:
-                no = int(header_match.group(1))
-                name = header_match.group(2).strip()
-                mr_search = re.search(r"\b(\d{2,3})\b", line[len(header_match.group(1)) + len(name):])
-                mr = int(mr_search.group(1)) if mr_search else 75
-                weight = float(header_match.group(3))
-                draw = int(header_match.group(4))
+                rest_of_line = line[header_match.end():]
+                is_scratched = bool(re.search(r"\bScratched\b", line, re.IGNORECASE))
 
-            if not (1 <= draw <= 24):
-                draw = 0
+                mr_match = mr_age_pattern.search(rest_of_line)
+                mr = int(mr_match.group(1)) if mr_match else 75
 
-            current_runner = {
-                "No": no,
-                "Horse": name,
-                "Draw": draw,
-                "Weight": weight,
-                "MR": mr,
-                "Scratched": is_scratched,
-                "Formline_Pcts": [float(x) for x in pct_pattern.findall(line)],
-                "Adj_LBHs": [],
-                "Pos_Gains": [],
-                "Raw_Lines": [line]
-            }
-            continue
+                wd_match = weight_draw_pattern.search(rest_of_line)
+                weight = float(wd_match.group(1)) if wd_match else 55.0
+                draw = int(wd_match.group(2)) if wd_match and 1 <= int(wd_match.group(2)) <= 24 else 0
+
+                current_runner = {
+                    "No": no,
+                    "Horse": candidate_name,
+                    "Draw": draw,
+                    "Weight": weight,
+                    "MR": mr,
+                    "Scratched": is_scratched,
+                    "Header_Lines_Checked": 0,
+                    "Formline_Pcts": [float(x) for x in pct_pattern.findall(line)],
+                    "Adj_LBHs": [],
+                    "Pos_Gains": [],
+                    "Raw_Lines": [line]
+                }
+                continue
 
         if current_runner:
             current_runner["Raw_Lines"].append(line)
             if re.search(r"\bScratched\b", line, re.IGNORECASE):
                 current_runner["Scratched"] = True
+
+            # Check next 2 wrapped lines after header in case mobile copy split Weight & Draw onto next line
+            if current_runner["Draw"] == 0 and current_runner["Header_Lines_Checked"] < 2:
+                current_runner["Header_Lines_Checked"] += 1
+                wd_wrapped = weight_draw_pattern.search(line)
+                if wd_wrapped and 1 <= int(wd_wrapped.group(2)) <= 24:
+                    current_runner["Weight"] = float(wd_wrapped.group(1))
+                    current_runner["Draw"] = int(wd_wrapped.group(2))
+                mr_wrapped = mr_age_pattern.search(line)
+                if mr_wrapped:
+                    current_runner["MR"] = int(mr_wrapped.group(1))
 
             pcts = [float(x) for x in pct_pattern.findall(line)]
             if pcts:
@@ -204,5 +214,4 @@ if analyze_clicked:
 
             st.subheader("📊 Full Race Ranking")
             st.dataframe(results_df, use_container_width=True)
-
 
