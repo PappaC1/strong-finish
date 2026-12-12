@@ -25,7 +25,7 @@ def parse_formgrids_text(raw_text):
     current_runner = None
 
     runner_header_pattern = re.compile(
-        r"^(\d{1,2})\s+([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)(?:\s+\((\d+)\))?\s+(\d{2}\.\d|\d{2})\b"
+        r"^(\d{1,2})\s+(?:[\(\[]?(\d{1,2})[\)\]]?\s+)?([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)(?:\s+[\(\[]?(\d{1,2})[\)\]]?)?\s+(\d{2}\.\d|\d{2})\b"
     )
     pct_pattern = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
     lbh_pattern = re.compile(r"\b(\d{1,2}\.\d{1,2})\b")
@@ -38,9 +38,11 @@ def parse_formgrids_text(raw_text):
             if current_runner:
                 runners.append(current_runner)
             no = int(header_match.group(1))
-            name = header_match.group(2).strip()
-            draw = int(header_match.group(3)) if header_match.group(3) else 0
-            weight = float(header_match.group(4))
+            draw_before = header_match.group(2)
+            name = header_match.group(3).strip()
+            draw_after = header_match.group(4)
+            draw = int(draw_before) if draw_before else (int(draw_after) if draw_after else 0)
+            weight = float(header_match.group(5))
             pcts = [float(x) for x in pct_pattern.findall(line)]
             current_runner = {
                 "No": no,
@@ -57,6 +59,11 @@ def parse_formgrids_text(raw_text):
 
         if current_runner:
             current_runner["Raw_Lines"].append(line)
+            if current_runner["Draw"] == 0:
+                draw_line_match = re.search(r"\b(?:Draw|Dr|D)\s*[:\-]?\s*(\d{1,2})\b", line, re.IGNORECASE)
+                if draw_line_match:
+                    current_runner["Draw"] = int(draw_line_match.group(1))
+
             pcts = [float(x) for x in pct_pattern.findall(line)]
             if pcts:
                 current_runner["Formline_Pcts"].extend(pcts)
@@ -178,3 +185,4 @@ if analyze_clicked:
 
             st.subheader("📊 Full Race Ranking")
             st.dataframe(results_df, use_container_width=True)
+
