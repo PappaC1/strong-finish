@@ -24,45 +24,65 @@ def parse_formgrids_text(raw_text):
     runners = []
     current_runner = None
 
+    # Matches Formgrids header: No | Horse | [C] | MR | Age | Sex | [Eq] | Weight | Draw
     runner_header_pattern = re.compile(
-        r"^(\d{1,2})\s+(?:[\(\[]?(\d{1,2})[\)\]]?\s+)?([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)(?:\s+[\(\[]?(\d{1,2})[\)\]]?)?\s+(\d{2}\.\d|\d{2})\b"
+        r"^(\d{1,2})\s+([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)\s+(?:[A-Z]\s+)?(\d{2,3})\s+\d{1,2}\s+[mfcg]\s+(?:[A-Z]{1,3}\s+)?(\d{2}\.\d|\d{2})\s+(\d{1,2})\b"
     )
+    # Fallback header pattern if copied columns wrap slightly differently
+    fallback_header_pattern = re.compile(
+        r"^(\d{1,2})\s+([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)\s+.*?(\d{2}\.\d)\s+(\d{1,2})\b"
+    )
+
     pct_pattern = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
-    lbh_pattern = re.compile(r"\b(\d{1,2}\.\d{1,2})\b")
-    pos_pattern = re.compile(r"\b(\d{1,2})\s*[-/]\s*(\d{1,2})\b")
     dist_pattern = re.compile(r"\b(800|1000|1100|1160|1200|1400|1450|1500|1600|1700|1800|1900|2000|2200|2400|2600|2800|3000|3200)\b")
+    # Matches Formgrids split & finish columns: 800pos 800lbh 400pos 400lbh Fin FinalLBH
+    run_metrics_pattern = re.compile(
+        r"\b(\d{1,2})\s+\d{1,2}\.\d\s+(\d{1,2})\s+\d{1,2}\.\d\s+(\d{1,2})\s+(-?\d{1,2}\.\d{2})\b"
+    )
+    lbh_only_pattern = re.compile(r"(?<!\d)(-?\d{1,2}\.\d{2})(?!\d)")
 
     for line in lines:
-        header_match = runner_header_pattern.match(line)
+        header_match = runner_header_pattern.match(line) or fallback_header_pattern.match(line)
         if header_match:
-            if current_runner:
+            if current_runner and not current_runner.get("Scratched", False):
                 runners.append(current_runner)
-            no = int(header_match.group(1))
-            draw_before = header_match.group(2)
-            name = header_match.group(3).strip()
-            draw_after = header_match.group(4)
-            draw = int(draw_before) if draw_before else (int(draw_after) if draw_after else 0)
-            weight = float(header_match.group(5))
-            pcts = [float(x) for x in pct_pattern.findall(line)]
+
+            is_scratched = bool(re.search(r"\bScratched\b", line, re.IGNORECASE))
+            if len(header_match.groups()) == 5:
+                no = int(header_match.group(1))
+                name = header_match.group(2).strip()
+                mr = int(header_match.group(3))
+                weight = float(header_match.group(4))
+                draw = int(header_match.group(5))
+            else:
+                no = int(header_match.group(1))
+                name = header_match.group(2).strip()
+                mr_search = re.search(r"\b(\d{2,3})\b", line[len(header_match.group(1)) + len(name):])
+                mr = int(mr_search.group(1)) if mr_search else 75
+                weight = float(header_match.group(3))
+                draw = int(header_match.group(4))
+
+            if not (1 <= draw <= 24):
+                draw = 0
+
             current_runner = {
                 "No": no,
                 "Horse": name,
                 "Draw": draw,
                 "Weight": weight,
-                "Formline_Pcts": pcts,
+                "MR": mr,
+                "Scratched": is_scratched,
+                "Formline_Pcts": [float(x) for x in pct_pattern.findall(line)],
                 "Adj_LBHs": [],
                 "Pos_Gains": [],
-                "Ratings": [],
                 "Raw_Lines": [line]
             }
             continue
 
         if current_runner:
             current_runner["Raw_Lines"].append(line)
-            if current_runner["Draw"] == 0:
-                draw_line_match = re.search(r"\b(?:Draw|Dr|D)\s*[:\-]?\s*(\d{1,2})\b", line, re.IGNORECASE)
-                if draw_line_match:
-                    current_runner["Draw"] = int(draw_line_match.group(1))
+            if re.search(r"\bScratched\b", line, re.IGNORECASE):
+                current_runner["Scratched"] = True
 
             pcts = [float(x) for x in pct_pattern.findall(line)]
             if pcts:
@@ -70,28 +90,29 @@ def parse_formgrids_text(raw_text):
 
             dist_match = dist_pattern.search(line)
             dist = int(dist_match.group(1)) if dist_match else 1200
+            dist_factor = 1200.0 / max(dist, 800)
 
-            pos_match = pos_pattern.search(line)
-            if pos_match:
-                start_pos = int(pos_match.group(1))
-                finish_pos = int(pos_match.group(2))
-                if 1 <= start_pos <= 20 and 1 <= finish_pos <= 20:
-                    current_runner["Pos_Gains"].append(start_pos - finish_pos)
+            metrics_match = run_metrics_pattern.search(line)
+            if metrics_match:
+                pos_800 = int(metrics_match.group(1))
+                pos_400 = int(metrics_match.group(2))
+                fin_pos = int(metrics_match.group(3))
+                raw_lbh = max(0.0, float(metrics_match.group(4)))
 
-            lbh_vals = [float(x) for x in lbh_pattern.findall(line)]
-            valid_lbhs = [v for v in lbh_vals if 0.0 <= v <= 25.0]
-            if valid_lbhs:
-                raw_lbh = valid_lbhs[0]
-                dist_factor = 1200.0 / max(dist, 800)
-                adj_lbh = raw_lbh * dist_factor
-                current_runner["Adj_LBHs"].append(adj_lbh)
+                if 1 <= pos_800 <= 20 and 1 <= fin_pos <= 20:
+                    current_runner["Pos_Gains"].append(pos_800 - fin_pos)
+                elif 1 <= pos_400 <= 20 and 1 <= fin_pos <= 20:
+                    current_runner["Pos_Gains"].append(pos_400 - fin_pos)
 
-            nums = [int(n) for n in re.findall(r"\b(\d{2,3})\b", line)]
-            ratings = [n for n in nums if 55 <= n <= 135 and n not in (800, 1000, 1100, 1160, 1200)]
-            if ratings:
-                current_runner["Ratings"].append(max(ratings))
+                if 0.0 <= raw_lbh <= 25.0:
+                    current_runner["Adj_LBHs"].append(raw_lbh * dist_factor)
+            else:
+                lbh_vals = [max(0.0, float(x)) for x in lbh_only_pattern.findall(line)]
+                valid_lbhs = [v for v in lbh_vals if 0.0 <= v <= 25.0]
+                if valid_lbhs:
+                    current_runner["Adj_LBHs"].append(valid_lbhs[0] * dist_factor)
 
-    if current_runner:
+    if current_runner and not current_runner.get("Scratched", False):
         runners.append(current_runner)
 
     return runners
@@ -108,16 +129,14 @@ def score_runners(runners):
         gains = r["Pos_Gains"][:4]
         avg_gain = sum(gains) / len(gains) if gains else 0.0
 
-        ratings = r["Ratings"][:4]
-        avg_rating = sum(ratings) / len(ratings) if ratings else 75.0
-
+        mr = float(r["MR"]) if r["MR"] else 75.0
         draw_bonus = 1.2 if 1 <= r["Draw"] <= 5 else (-0.8 if r["Draw"] >= 12 else 0.0)
 
         raw_score = (
             (avg_formline * w_formline)
             - (avg_lbh * w_lbh * 5.0)
             + (avg_gain * w_pos_gain * 2.5)
-            + ((avg_rating - 70.0) * w_rating)
+            + ((mr - 70.0) * w_rating)
             + draw_bonus
         )
 
@@ -136,7 +155,7 @@ def score_runners(runners):
             "Formline %": round(avg_formline, 1),
             "Adj LBH": round(avg_lbh, 2),
             "Pos Gain": round(avg_gain, 1),
-            "Rating": round(avg_rating, 1),
+            "MR": int(mr),
             "Score": round(raw_score, 2),
             "Alert": badge
         })
@@ -170,7 +189,7 @@ if analyze_clicked:
             st.warning("Could not detect any runners. Make sure the copied text includes runner numbers, horse names, and weights.")
         else:
             results_df = score_runners(parsed_runners)
-            st.success(f"Analyzed {len(results_df)} runners successfully!")
+            st.success(f"Analyzed {len(results_df)} active runners successfully!")
 
             top_picks = results_df.head(4)
             st.subheader("🏆 Top 4 Selections")
@@ -180,9 +199,10 @@ if analyze_clicked:
                     st.metric(
                         label=f"#{idx + 1}: ({int(row['No'])}) {row['Horse']}",
                         value=f"{row['Score']} pts",
-                        delta=row["Alert"] if row["Alert"] else f"Formline {row['Formline %']}%"
+                        delta=row["Alert"] if row["Alert"] else f"Draw {int(row['Draw'])} | Formline {row['Formline %']}%"
                     )
 
             st.subheader("📊 Full Race Ranking")
             st.dataframe(results_df, use_container_width=True)
+
 
