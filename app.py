@@ -2,273 +2,179 @@ import re
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="SA Formgrids + Card B Strong Finish (v15)", layout="wide")
-st.title("🇿🇦 SA Multi-Race Formline & Strong Finish (v15)")
+st.set_page_config(page_title="SA Racing Formgrids Model v16", page_icon="🏇", layout="wide")
 
+st.title("🏇 SA Racing Formgrids Analyzer (v16)")
+st.caption("Calibrated for Formgrids (% desc | 3 months | Immediate + subsequent | Wins & 2nds)")
 
-def clean_horse_name(raw_name: str) -> str:
-    name = re.sub(r"\([A-Z]{2,4}\)", "", raw_name).replace("*", "")
-    return re.sub(r"\s+", " ", name).strip().upper()
+if "paste_box_v16" not in st.session_state:
+    st.session_state["paste_box_v16"] = ""
 
+with st.sidebar:
+    st.header("⚙️ Model Weights (v16)")
+    w_formline = st.slider("Formline Winners Weight", 1.0, 5.0, 2.8, 0.1)
+    w_lbh = st.slider("Avg LBH Penalty", 0.1, 2.5, 0.95, 0.05)
+    w_pos_gain = st.slider("Positional Gain Bonus", 0.0, 3.0, 1.2, 0.1)
+    w_rating = st.slider("Merit/Speed Rating Weight", 0.0, 1.5, 0.35, 0.05)
+    st.markdown("---")
+    st.markdown("**Formgrids Setup:**\n- Formlines: `% (descending)`\n- Period: `3 months`\n- Runs: `Immediate plus subsequent`\n- Places: `Wins & 2nds`")
 
-def extract_margins_from_prev_runs(prev_str: str) -> list:
-    nums = re.findall(r"\d{1,2}\.\d{2}", prev_str)
-    margins = [float(x) for x in nums if 0.0 <= float(x) <= 50.0]
-    return list(reversed(margins))
-
-
-def parse_card_b(lines: list) -> pd.DataFrame:
-    races = {}
-    current_race = None
-    race_counter = 0
-    last_horse_no = 0
-    current_key = None
-
-    header_re = re.compile(
-        r"^(?P<No>\d{1,2})\s+"
-        r"(?P<Horse>[A-Z0-9\'\-\*\(\)\s]{2,32}?)\s+"
-        r"(?:[A-Z]\s+\d{2,3}\s+\d+\s+[a-z]\s+[A-Z]{1,3}\s+)?"
-        r"(?P<Wt>\d{2}(?:\.\d)?)\s+"
-        r"(?P<Draw>\d{1,2})\s+"
-        r"T:\s*(?P<Trainer>.*?)\s+"
-        r"J:\s*(?P<Jockey>.*)$",
-        re.IGNORECASE,
-    )
-
-    run_re = re.compile(
-        r"^\d{2}\s+[A-Za-z]{3}\s+\d{4}.*?"
-        r"\b(?P<Pos800>\d{1,2})\s+\d+(?:\.\d+)?\s+"
-        r"(?P<Pos400>\d{1,2})\s+\d+(?:\.\d+)?\s+"
-        r"(?P<Fin>\d{1,2})\s+"
-        r"(?P<LBH>-?\d{1,2}\.\d{2})\s+"
-        r"(?P<Winner>[A-Z0-9\'\-\*\(\)\s]+?)\s+"
-        r"(?P<Dist>\d{3,4})\s+"
-        r"(?P<Time>\d{2,3}\.\d{2})"
-        r"(?:\s+(?P<Formline>\d{1,3}(?:\.\d+)?)%)?$",
-        re.IGNORECASE,
-    )
-
-    for line in lines:
-        upper = line.upper().strip()
-
-        m_race = re.match(r"^(?:RACE|R)\s*:?\s*(\d{1,2})\b", upper)
-        if m_race and 1 <= int(m_race.group(1)) <= 12 and len(upper) <= 25:
-            current_race = int(m_race.group(1))
-            race_counter = max(race_counter, current_race)
-            last_horse_no = 0
-            current_key = None
-            continue
-
-        if re.match(r"^TIME:\s*\d{1,2}:\d{2}", upper):
-            if current_race is None or last_horse_no > 0:
-                race_counter += 1
-                current_race = race_counter
-                last_horse_no = 0
-                current_key = None
-            continue
-
-        m_head = header_re.match(line)
-        if m_head:
-            h_no = int(m_head.group("No"))
-            h_name = clean_horse_name(m_head.group("Horse"))
-            jockey = m_head.group("Jockey").strip()
-            trainer = m_head.group("Trainer").strip()
-
-            if "SCRATCHED" in jockey.upper() or "SCRATCHED" in upper:
-                current_key = None
-                continue
-
-            if 1 <= h_no <= 24 and len(h_name) >= 3:
-                if current_race is None:
-                    race_counter = 1
-                    current_race = 1
-                elif h_no <= last_horse_no and last_horse_no >= 3:
-                    race_counter += 1
-                    current_race = race_counter
-
-                last_horse_no = h_no
-                current_key = (current_race, h_no)
-                races[current_key] = {
-                    "Race": current_race,
-                    "No": h_no,
-                    "Horse": h_name,
-                    "Draw": int(m_head.group("Draw")),
-                    "Margins": [],
-                    "Pos_Gains": [],
-                    "Formline_Pcts": [],
-                    "Close_Finishes": 0,
-                    "Formline_Winners": 0,
-                    "Formline_Placers": 0,
-                    "Jockey": jockey,
-                    "Trainer": trainer,
-                }
-            continue
-
-        if current_key and current_key in races:
-            m_run = run_re.match(line)
-            if m_run:
-                lbh = float(m_run.group("LBH"))
-                pos800 = int(m_run.group("Pos800"))
-                pos400 = int(m_run.group("Pos400"))
-                fin = int(m_run.group("Fin"))
-                fl_pct = float(m_run.group("Formline")) if m_run.group("Formline") else 0.0
-
-                races[current_key]["Margins"].insert(0, lbh)
-                gain = max(0, max(pos800, pos400) - fin)
-                races[current_key]["Pos_Gains"].insert(0, gain)
-                if fl_pct > 0:
-                    races[current_key]["Formline_Pcts"].insert(0, fl_pct)
-                if lbh <= 1.50:
-                    races[current_key]["Close_Finishes"] += 1
-
-    return pd.DataFrame(list(races.values()))
-
-
-def parse_formgrids_v14(raw_text: str) -> pd.DataFrame:
+def parse_formgrids_text(raw_text):
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    runners = []
+    current_runner = None
 
-    if any("800 LB-8" in ln.upper() or (" T:" in ln.upper() and " J:" in ln.upper()) for ln in lines):
-        df_b = parse_card_b(lines)
-        if not df_b.empty:
-            return df_b
-
-    races = {}
-    current_race = None
-    race_counter = 0
-    last_horse_no = 0
+    runner_header_pattern = re.compile(
+        r"^(\d{1,2})\s+([A-Z][A-Za-z0-9'\-\s\.]{1,28}?)(?:\s+\((\d+)\))?\s+(\d{2}\.\d|\d{2})\b"
+    )
+    pct_pattern = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
+    lbh_pattern = re.compile(r"\b(\d{1,2}\.\d{1,2})\b")
+    pos_pattern = re.compile(r"\b(\d{1,2})\s*[-/]\s*(\d{1,2})\b")
+    dist_pattern = re.compile(r"\b(800|1000|1100|1160|1200|1400|1450|1500|1600|1700|1800|1900|2000|2200|2400|2600|2800|3000|3200)\b")
 
     for line in lines:
-        upper = line.upper().strip()
-
-        if re.match(r"^TIME:\s*\d{1,2}:\d{2}", upper):
-            race_counter += 1
-            current_race = race_counter
-            last_horse_no = 0
+        header_match = runner_header_pattern.match(line)
+        if header_match:
+            if current_runner:
+                runners.append(current_runner)
+            no = int(header_match.group(1))
+            name = header_match.group(2).strip()
+            draw = int(header_match.group(3)) if header_match.group(3) else 0
+            weight = float(header_match.group(4))
+            pcts = [float(x) for x in pct_pattern.findall(line)]
+            current_runner = {
+                "No": no,
+                "Horse": name,
+                "Draw": draw,
+                "Weight": weight,
+                "Formline_Pcts": pcts,
+                "Adj_LBHs": [],
+                "Pos_Gains": [],
+                "Ratings": [],
+                "Raw_Lines": [line]
+            }
             continue
 
-        m_race = re.match(r"^(?:RACE|R)\s*:?\s*(\d{1,2})\b", upper)
-        if m_race and 1 <= int(m_race.group(1)) <= 12 and len(upper) <= 25:
-            current_race = int(m_race.group(1))
-            race_counter = max(race_counter, current_race)
-            last_horse_no = 0
-            continue
+        if current_runner:
+            current_runner["Raw_Lines"].append(line)
+            pcts = [float(x) for x in pct_pattern.findall(line)]
+            if pcts:
+                current_runner["Formline_Pcts"].extend(pcts)
 
-        m_row = re.search(
-            r"^(.*?)\t+(\d{1,2})\t+([A-Z][A-Z\s\'\-\*\(\)]{2,32}?)\t+(\d{1,3}|First timer)\t+Bet note",
-            line,
-            re.IGNORECASE,
+            dist_match = dist_pattern.search(line)
+            dist = int(dist_match.group(1)) if dist_match else 1200
+
+            pos_match = pos_pattern.search(line)
+            if pos_match:
+                start_pos = int(pos_match.group(1))
+                finish_pos = int(pos_match.group(2))
+                if 1 <= start_pos <= 20 and 1 <= finish_pos <= 20:
+                    current_runner["Pos_Gains"].append(start_pos - finish_pos)
+
+            lbh_vals = [float(x) for x in lbh_pattern.findall(line)]
+            valid_lbhs = [v for v in lbh_vals if 0.0 <= v <= 25.0]
+            if valid_lbhs:
+                raw_lbh = valid_lbhs[0]
+                dist_factor = 1200.0 / max(dist, 800)
+                adj_lbh = raw_lbh * dist_factor
+                current_runner["Adj_LBHs"].append(adj_lbh)
+
+            nums = [int(n) for n in re.findall(r"\b(\d{2,3})\b", line)]
+            ratings = [n for n in nums if 55 <= n <= 135 and n not in (800, 1000, 1100, 1160, 1200)]
+            if ratings:
+                current_runner["Ratings"].append(max(ratings))
+
+    if current_runner:
+        runners.append(current_runner)
+
+    return runners
+
+def score_runners(runners):
+    scored = []
+    for r in runners:
+        pcts = r["Formline_Pcts"][:4]
+        avg_formline = sum(pcts) / len(pcts) if pcts else 0.0
+
+        lbhs = r["Adj_LBHs"][:4]
+        avg_lbh = sum(lbhs) / len(lbhs) if lbhs else 6.5
+
+        gains = r["Pos_Gains"][:4]
+        avg_gain = sum(gains) / len(gains) if gains else 0.0
+
+        ratings = r["Ratings"][:4]
+        avg_rating = sum(ratings) / len(ratings) if ratings else 75.0
+
+        draw_bonus = 1.2 if 1 <= r["Draw"] <= 5 else (-0.8 if r["Draw"] >= 12 else 0.0)
+
+        raw_score = (
+            (avg_formline * w_formline)
+            - (avg_lbh * w_lbh * 5.0)
+            + (avg_gain * w_pos_gain * 2.5)
+            + ((avg_rating - 70.0) * w_rating)
+            + draw_bonus
         )
-        if not m_row:
-            m_row = re.search(
-                r"^(.*?)\s+(\d{1,2})\s+([A-Z][A-Z\s\'\-\*\(\)]{2,32}?)\s+(\d{1,3}|First timer)\s+Bet note",
-                line,
-            )
 
-        if m_row:
-            prev_runs_raw = m_row.group(1).strip()
-            h_no = int(m_row.group(2))
-            h_name = clean_horse_name(m_row.group(3))
+        badge = ""
+        if avg_formline >= 18.0 and avg_lbh <= 3.5:
+            badge = "🔥 Top Contender"
+        elif avg_formline >= 15.0 and avg_gain >= 2.0:
+            badge = "💎 Value / Roughie"
+        elif avg_gain >= 3.5:
+            badge = "⚡ Late Finisher"
 
-            if 1 <= h_no <= 24 and len(h_name) >= 3:
-                if current_race is None:
-                    race_counter = 1
-                    current_race = 1
-                elif h_no <= last_horse_no and last_horse_no >= 3:
-                    race_counter += 1
-                    current_race = race_counter
+        scored.append({
+            "No": r["No"],
+            "Horse": r["Horse"],
+            "Draw": r["Draw"],
+            "Formline %": round(avg_formline, 1),
+            "Adj LBH": round(avg_lbh, 2),
+            "Pos Gain": round(avg_gain, 1),
+            "Rating": round(avg_rating, 1),
+            "Score": round(raw_score, 2),
+            "Alert": badge
+        })
 
-                last_horse_no = h_no
-                margins = extract_margins_from_prev_runs(prev_runs_raw)
-                close_fin = sum(1 for m in margins if m <= 1.50)
+    df = pd.DataFrame(scored)
+    if not df.empty:
+        df = df.sort_values(by="Score", ascending=False).reset_index(drop=True)
+        df.index = df.index + 1
+    return df
 
-                parts = [p.strip() for p in line.split("\t") if p.strip()]
-                jockey = parts[-1] if len(parts) >= 2 else ""
-                trainer = parts[-2] if len(parts) >= 3 else ""
-
-                key = (current_race, h_no)
-                races[key] = {
-                    "Race": current_race,
-                    "No": h_no,
-                    "Horse": h_name,
-                    "Draw": 0,
-                    "Margins": margins,
-                    "Pos_Gains": [],
-                    "Formline_Pcts": [],
-                    "Close_Finishes": close_fin,
-                    "Formline_Winners": 0,
-                    "Formline_Placers": 0,
-                    "Jockey": jockey,
-                    "Trainer": trainer,
-                }
-
-    current_key = None
-    for line in lines:
-        upper_line = clean_horse_name(line)
-        for key, data in races.items():
-            if re.search(rf"(?:^|[·•\-\*]|\b{data['No']})\s*{re.escape(data['Horse'])}\b", upper_line) and "BET NOTE" not in upper_line:
-                current_key = key
-                break
-
-        fl_row = re.match(
-            r"^[·•\-\*]?\s*([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(\d+)\s+([A-Z][A-Z\s\'\-\*\(\)]{2,30}?)\s+(\d+)\s+(-?\d{1,2}\.\d{2})\b",
-            upper_line,
-        )
-        if fl_row and current_key in races:
-            wins = int(fl_row.group(2))
-            fin_pos = int(fl_row.group(4))
-            races[current_key]["Formline_Winners"] += wins
-            if fin_pos in (2, 3):
-                races[current_key]["Formline_Placers"] += 1
-
-    return pd.DataFrame(list(races.values()))
-
-
-def score_runners_v15(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
-        return df
-
-    df["Avg_LBH"] = df["Margins"].apply(
-        lambda m: round(sum(max(0.0, x) for x in m[:4]) / len(m[:4]), 2) if m else 6.5
-    )
-    df["Last_Run_LBH"] = df["Margins"].apply(lambda m: m[0] if m else 6.5)
-
-    def calc_strong_finish(row):
-        margins = [max(0.0, x) for x in row["Margins"][:5]]
-        improvement = (
-            max(0.0, (sum(margins[1:]) / len(margins[1:])) - margins[0])
-            if len(margins) >= 2
-            else 0.0
-        )
-        gains = row.get("Pos_Gains", [])[:4]
-        avg_pass_gain = (sum(gains) / len(gains)) if gains else 0.0
-        win_bonus = sum(1.2 for x in row["Margins"][:4] if x < 0)
-        return round((row["Close_Finishes"] * 1.4) + (improvement * 1.3) + (avg_pass_gain * 0.65) + win_bonus, 2)
-
-    def calc_formline_bonus(row):
-        fl_pcts = row.get("Formline_Pcts", [])[:4]
-        pct_bonus = (sum(fl_pcts) / len(fl_pcts)) * 0.12 if fl_pcts else 0.0
-        return round((row["Formline_Winners"] * 2.2) + (row["Formline_Placers"] * 1.3) + pct_bonus, 2)
-
-    df["Strong_Finish_Pts"] = df.apply(calc_strong_finish, axis=1)
-    df["Formline_Pts"] = df.apply(calc_formline_bonus, axis=1)
-    df["Avg_Pass_Gain"] = df["Pos_Gains"].apply(lambda g: round(sum(g[:4]) / len(g[:4]), 1) if g else 0.0)
-
-    df["Score"] = (
-        12.0
-        - (df["Avg_LBH"] * 1.10)
-        + df["Formline_Pts"]
-        + df["Strong_Finish_Pts"]
-    ).round(2)
-
-    return df.sort_values(
-        by=["Race", "Score", "Last_Run_LBH", "Avg_LBH", "No"],
-        ascending=[True, False, True, True, True],
-    )
-
-
-st.markdown("**Ready v15:** Supports **Card B** (with 800m/400m sectional gains & Formline %) as well as **All Cards / Card A**.")
-if "paste_box_v15" not in st.session_state:
-    st.session_state["paste_box_v15"] = ""
-
-col1, col2 = st.columns([1, 1])
+col1, col2 = st.columns([3, 1])
 with col1:
+    analyze_clicked = st.button("🚀 Analyze Race Card (v16)", type="primary", use_container_width=True)
+with col2:
+    if st.button("🗑️ Clear Box", use_container_width=True):
+        st.session_state["paste_box_v16"] = ""
+        st.rerun()
+
+pasted_data = st.text_area(
+    "Tap & hold inside box -> Paste Formgrids race text (captures positional gains & Formline %):",
+    key="paste_box_v16",
+    height=200
+)
+
+if analyze_clicked:
+    if not pasted_data.strip():
+        st.error("Paste your copied Formgrids text first.")
+    else:
+        parsed_runners = parse_formgrids_text(pasted_data)
+        if not parsed_runners:
+            st.warning("Could not detect any runners. Make sure the copied text includes runner numbers, horse names, and weights.")
+        else:
+            results_df = score_runners(parsed_runners)
+            st.success(f"Analyzed {len(results_df)} runners successfully!")
+
+            top_picks = results_df.head(4)
+            st.subheader("🏆 Top 4 Selections")
+            pick_cols = st.columns(len(top_picks))
+            for idx, (_, row) in enumerate(top_picks.iterrows()):
+                with pick_cols[idx]:
+                    st.metric(
+                        label=f"#{idx + 1}: ({int(row['No'])}) {row['Horse']}",
+                        value=f"{row['Score']} pts",
+                        delta=row["Alert"] if row["Alert"] else f"Formline {row['Formline %']}%"
+                    )
+
+            st.subheader("📊 Full Race Ranking")
+            st.dataframe(results_df, use_container_width=True)
