@@ -20,13 +20,14 @@ with st.sidebar:
     st.markdown("**Formgrids Setup:**\n- Formlines: `% (descending)`\n- Period: `3 months`\n- Runs: `Immediate plus subsequent`\n- Places: `Wins & 2nds`")
 
 MONTHS = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"}
+SCRATCHED_PATTERN = re.compile(r"\b(?:Scratched|SCR|Scr\.|Withdrawn|W/D)\b", re.IGNORECASE)
 
 def parse_formgrids_text(raw_text):
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     runners = []
+    scratched_list = []
     current_runner = None
 
-    # Strict ALL-CAPS horse name header: No | HORSE NAME | ...
     runner_header_pattern = re.compile(
         r"^(\d{1,2})\s+([A-Z][A-Z0-9'\-\s\.]{1,28}?)(?=\s+(?:[A-Z]\s+\d{2,3}\b|\d{2,3}\s+\d{1,2}\s+[mfcg]\b|\d{2}\.\d\b|\())"
     )
@@ -40,7 +41,6 @@ def parse_formgrids_text(raw_text):
     lbh_only_pattern = re.compile(r"(?<!\d)(-?\d{1,2}\.\d{2})(?!\d)")
 
     for line in lines:
-        # Never treat past-run date lines as runner headers
         if re.match(r"^\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b", line, re.IGNORECASE):
             header_match = None
         else:
@@ -49,12 +49,15 @@ def parse_formgrids_text(raw_text):
         if header_match:
             candidate_name = header_match.group(2).strip()
             if candidate_name.upper() not in MONTHS:
-                if current_runner and not current_runner.get("Scratched", False):
-                    runners.append(current_runner)
+                if current_runner:
+                    if current_runner.get("Scratched", False):
+                        scratched_list.append(f"#{current_runner['No']} {current_runner['Horse']}")
+                    else:
+                        runners.append(current_runner)
 
                 no = int(header_match.group(1))
                 rest_of_line = line[header_match.end():]
-                is_scratched = bool(re.search(r"\bScratched\b", line, re.IGNORECASE))
+                is_scratched = bool(SCRATCHED_PATTERN.search(line))
 
                 mr_match = mr_age_pattern.search(rest_of_line)
                 mr = int(mr_match.group(1)) if mr_match else 75
@@ -80,10 +83,9 @@ def parse_formgrids_text(raw_text):
 
         if current_runner:
             current_runner["Raw_Lines"].append(line)
-            if re.search(r"\bScratched\b", line, re.IGNORECASE):
+            if SCRATCHED_PATTERN.search(line):
                 current_runner["Scratched"] = True
 
-            # Check next 2 wrapped lines after header in case mobile copy split Weight & Draw onto next line
             if current_runner["Draw"] == 0 and current_runner["Header_Lines_Checked"] < 2:
                 current_runner["Header_Lines_Checked"] += 1
                 wd_wrapped = weight_draw_pattern.search(line)
@@ -122,10 +124,13 @@ def parse_formgrids_text(raw_text):
                 if valid_lbhs:
                     current_runner["Adj_LBHs"].append(valid_lbhs[0] * dist_factor)
 
-    if current_runner and not current_runner.get("Scratched", False):
-        runners.append(current_runner)
+    if current_runner:
+        if current_runner.get("Scratched", False):
+            scratched_list.append(f"#{current_runner['No']} {current_runner['Horse']}")
+        else:
+            runners.append(current_runner)
 
-    return runners
+    return runners, scratched_list
 
 def score_runners(runners):
     scored = []
@@ -194,12 +199,14 @@ if analyze_clicked:
     if not pasted_data.strip():
         st.error("Paste your copied Formgrids text first.")
     else:
-        parsed_runners = parse_formgrids_text(pasted_data)
+        parsed_runners, scratched_runners = parse_formgrids_text(pasted_data)
         if not parsed_runners:
             st.warning("Could not detect any runners. Make sure the copied text includes runner numbers, horse names, and weights.")
         else:
             results_df = score_runners(parsed_runners)
             st.success(f"Analyzed {len(results_df)} active runners successfully!")
+            if scratched_runners:
+                st.caption(f"🚫 Hidden scratched runners: {', '.join(scratched_runners)}")
 
             top_picks = results_df.head(4)
             st.subheader("🏆 Top 4 Selections")
@@ -214,4 +221,3 @@ if analyze_clicked:
 
             st.subheader("📊 Full Race Ranking")
             st.dataframe(results_df, use_container_width=True)
-
